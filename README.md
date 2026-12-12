@@ -1,151 +1,82 @@
 # OpenIDConnect
 
-Client library for consuming and working with OpenID Connect Providers
-
-**[OpenIDConnect is built and maintained by DockYard, contact us for expert Elixir and Phoenix consulting](https://dockyard.com/phoenix-consulting)**.
+Garuda-maintained fork of [DockYard OpenIDConnect](https://github.com/dockyard/openid_connect),
+a client library for OpenID Connect providers. The fork uses Finch for HTTP;
+[mix.exs](mix.exs) defines its dependencies and supported Elixir version.
 
 ## Installation
 
-[Available in Hex](https://hex.pm/packages/openid_connect), the package can be installed as:
-
-Add `openid_connect` to your list of dependencies in `mix.exs`:
+Consume the public Garuda mirror at a release tag:
 
 ```elixir
 def deps do
-  [{:openid_connect, "~> 1.0.0"}]
+  [{:openid_connect, github: "garuda-tunnel/openid_connect", tag: "v2.0.0"}]
 end
 ```
 
-## Getting Started
+The upstream Hex package is a separate distribution. Development of this fork
+happens in a private repository.
 
-### Configuration
+## Authorization code flow
 
-Most of the functions expect a `config` map which means application developer should take care for the storage of those options, eg:
+Configuration is supplied by the application. Load the client secret from
+runtime configuration; never embed it in source or log it.
 
 ```elixir
-google_config = %{
-  discovery_document_uri: "https://accounts.google.com/.well-known/openid-configuration",
-  client_id: "CLIENT_ID",
-  client_secret: "CLIENT_SECRET",
-  redirect_uri: "https://example.com/session",
+config = %{
+  discovery_document_uri: "https://idp.example.net/.well-known/openid-configuration",
+  client_id: System.fetch_env!("OIDC_CLIENT_ID"),
+  client_secret: System.fetch_env!("OIDC_CLIENT_SECRET"),
+  redirect_uri: "https://app.example.net/session",
   response_type: "code",
   scope: "openid email profile"
 }
 
-authorization_uri(google_config)
+# Generate and retain state/nonce in the initiating user's session first.
+{:ok, uri} = OpenIDConnect.authorization_uri(config, %{state: state, nonce: nonce})
 ```
 
-Most major OAuth2 providers have added support for OpenIDConnect. [See a short list of most major adopters of OpenIDConnect](https://en.wikipedia.org/wiki/List_of_OAuth_providers).
-
-### Usage
-
-In your app code you will need to do a few things:
-
-1. Expose the `authorization_uri` for the provider(s)
-2. Have your app handle the redirect from the provider
-3. Fetch the JWT
-4. Verify the JWT from the provider
-5. Read the claim payload to set whatever session data your app requires
-
-#### Exposing the authorization uri
-
-You can build the correct authorization URI for a provider with:
+`authorization_uri/2` returns `{:ok, uri}` or an error, not a bare URI.
+Redirect the browser to `uri`. On callback, validate the returned `state`
+against the initiating session before exchanging the code:
 
 ```elixir
-OpenIDConnect.authorization_uri(google_config)
+{:ok, tokens} = OpenIDConnect.fetch_tokens(config, %{code: params["code"]})
+{:ok, claims} = OpenIDConnect.verify(config, tokens["id_token"])
 ```
 
-In this case we are requesting that `OpenIDConnect` build the authorization URI for
-the google provider. You should use this URI for your users to link out to for
-authenticating with the given provider
+These snippets show successful calls. Handle returned errors in the
+application without logging credentials or tokens. `fetch_tokens/2`
+requires a parameter map; passing `params["code"]` alone is invalid.
 
-#### Handling the redirect from the provider
+## Verification boundary
 
-You will need an endpoint for the provider to redirect to after the user has authenticated. This
-is where the remainder of your steps will take place.
+[OpenIDConnect.verify/2](lib/openid_connect.ex) verifies a JWS signature
+against the discovered keys and checks `exp` and `aud`. The default expiry
+leeway is 30 seconds. It does not decrypt an encrypted JWT.
 
-#### Fetch the JWT
+The application must validate the issuer and expected nonce, bind the
+callback to the initiating session, and enforce its accepted signing
+algorithms. The current verifier takes the algorithm from the token header;
+it does not implement an application-specific algorithm allowlist. Use only
+trusted discovery URLs and provider metadata.
 
-The JSON Web Token (JWT) must be fetched, using the key/value pairs from the `response_type` params that were
-part of the redirect to your application:
+After these checks, identify the account by issuer and stable subject
+(`iss`, `sub`). Email and display names are mutable attributes. Session
+creation and storage belong to the application.
 
-```elixir
-{:ok, tokens} = OpenIDConnect.fetch_tokens(google_config, %{code: params["code"]})
-```
+## Other API calls
 
-#### Verify the JWT
+- `OpenIDConnect.fetch_userinfo(config, access_token)` fetches the provider's
+  userinfo response.
+- `OpenIDConnect.end_session_uri(config, params)` returns the logout URI or
+  `{:error, :endpoint_not_set}` when the provider has no logout endpoint.
 
-The JWT is encrypted and it should always be verified with the JSON Web Keys (JWK) for the provider:
+See [lib/openid_connect.ex](lib/openid_connect.ex) for function contracts and
+[test/](test/) for examples. Run `mix deps.get` and `mix test` from the
+repository root using a supported Elixir/OTP toolchain.
 
-```elixir
-{:ok, claims} = OpenIDConnect.verify(google_config, tokens["id_token"])
-```
+## Attribution and license
 
-The `claims` is a payload with the information from the `scopes` you requested of the provider.
-
-#### Read the claims and set your app's user session
-
-Now that you have the `claims` payload you can use the user data to identify and set the user's session state for your app.
-Setting your app's session state is outside the scope of this library.
-
-### Phoenix Example
-
-```elixir
-# router.ex
-get("/session", SessionController, :create)
-get("/session/authorization-uri", SessionController, :authorization_uri)
-
-# session_controller.ex
-# you could also take the `provider` as a query param to pass into the function
-def authorization_uri(conn, _params) do
-  google_config = Application.fetch_env!(:my_app, :google_oidc_config)
-  json(conn, %{uri: OpenIDConnect.authorization_uri(google_config)})
-end
-
-# The `Authentication` module here is an imaginary interface for setting session state
-def create(conn, params) do
-  google_config = Application.fetch_env!(:my_app, :google_oidc_config)
-
-  with {:ok, tokens} <- OpenIDConnect.fetch_tokens(google_config, params["code"]),
-       {:ok, claims} <- OpenIDConnect.verify(google_config, tokens["id_token"]),
-       {:ok, user} <- Authentication.call(google_config, Repo, claims) do
-
-    conn
-    |> put_status(200)
-    |> render(UserView, "show.html", data: user)
-  else
-    _ -> send_resp(conn, 401, "")
-  end
-end
-```
-
-## Authors
-
-- [Brian Cardarella](http://twitter.com/bcardarella)
-
-[We are very thankful for the many contributors](https://github.com/dockyard/openid_connect/graphs/contributors)
-
-## Versioning
-
-This library follows [Semantic Versioning](http://semver.org)
-
-## Looking for help with your Elixir project?
-
-[At DockYard we are ready to help you build your next Elixir project](https://dockyard.com/phoenix-consulting). We have a unique expertise in Elixir and Phoenix development that is unmatched. [Get in touch!](https://dockyard.com/contact/hire-us)
-
-At DockYard we love Elixir! You can [read our Elixir blog posts](https://dockyard.com/blog/categories/elixir)
-or come visit us at [The Boston Elixir Meetup](http://www.meetup.com/Boston-Elixir/) that we organize.
-
-## Want to help?
-
-Please do! We are always looking to improve this library. Please see our
-[Contribution Guidelines](https://github.com/dockyard/openid_connect/blob/master/CONTRIBUTING.md)
-on how to properly submit issues and pull requests.
-
-## Legal
-
-[DockYard](http://dockyard.com/), Inc. &copy; 2018
-
-[@dockyard](http://twitter.com/dockyard)
-
-[Licensed under the MIT license](http://www.opensource.org/licenses/mit-license.php)
+Originally developed by DockYard and contributors, including Brian Cardarella.
+See [LICENSE.md](LICENSE.md) for the MIT license and copyright notice.

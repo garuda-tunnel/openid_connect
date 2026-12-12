@@ -69,7 +69,7 @@ defmodule OpenIDConnect do
   The `params` option can be used to add additional query params to the URI
 
   Example:
-      OpenIDConnect.authorization_uri(:google, %{"hd" => "dockyard.com"})
+      OpenIDConnect.authorization_uri(config, %{state: session_state})
 
   > It is *highly suggested* that you add the `state` param for security reasons. Your
   > OpenID Connect provider should have more information on this topic.
@@ -138,7 +138,7 @@ defmodule OpenIDConnect do
   The `params` option can be used to add additional query params to the URI
 
   Example:
-    OpenIDConnect.end_session_uri(:azure, %{"client_id" => "5d4c39b4-660f-41c9-9a99-2a6a9c263f07"})
+    OpenIDConnect.end_session_uri(config, %{id_token_hint: id_token})
 
   See more about this feature of the OpenID Connect spec:
     https://openid.net/specs/openid-connect-rpinitiated-1_0.html
@@ -205,8 +205,9 @@ defmodule OpenIDConnect do
   @doc """
   Verifies the validity of the JSON Web Token (JWT)
 
-  This verification will assert the token's encryption against the provider's
-  JSON Web Key (JWK)
+  Verifies the JWS signature against the provider's JSON Web Keys (JWKs),
+  then checks expiration and audience. This does not decrypt a JWT or
+  validate issuer, nonce, or callback state; callers own those checks.
   """
   @spec verify(config(), jwt :: String.t()) ::
           {:ok, claims :: map()} | {:error, term()}
@@ -333,3 +334,4 @@ defmodule OpenIDConnect do
     |> URI.to_string()
   end
 end
+
